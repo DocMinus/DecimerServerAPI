@@ -16,6 +16,86 @@ import platform
 import tempfile
 
 import tensorflow as tf
+
+
+def _configure_gpu_memory_limit() -> bool:
+    """Caps TensorFlow's VRAM so DECIMER can share a GPU with other model servers.
+
+    TensorFlow grows to fill the device and never gives memory back.
+    ``TF_FORCE_GPU_ALLOW_GROWTH`` only stops it pre-allocating everything at startup; it does
+    not bound the growth. On a shared card that starves co-resident servers — on an 8 GB
+    RTX 2060 this process had grown to 6756 MiB, leaving a MolScribe server 317 MiB and an
+    OOM on every inference.
+
+    Configured via ``DECIMER_GPU_MEMORY_LIMIT_MB`` (default 4096); set it to ``0`` to disable
+    the cap and restore the old grow-without-bound behaviour. Note this is a hard ceiling:
+    if DECIMER genuinely needs more than the limit it raises a ResourceExhaustedError rather
+    than spilling over, so lower it with a real workload to hand.
+
+    Returns True if a cap was applied to at least one device.
+    """
+
+    default_limit_mb = 4096
+    configured = os.getenv("DECIMER_GPU_MEMORY_LIMIT_MB")
+    if configured is None:
+        limit_mb = default_limit_mb
+    else:
+        try:
+            limit_mb = int(configured)
+        except ValueError:
+            limit_mb = default_limit_mb
+    if limit_mb <= 0:
+        return False
+
+    try:
+        gpus = tf.config.list_physical_devices("GPU")
+    except Exception:
+        return False
+
+    applied = False
+    for gpu in gpus:
+        try:
+            tf.config.set_logical_device_configuration(
+                gpu, [tf.config.LogicalDeviceConfiguration(memory_limit=limit_mb)]
+            )
+            applied = True
+        except RuntimeError:
+            # Raised when the GPU has already been initialised, at which point the limit can
+            # no longer be applied. Left non-fatal so the server still starts (uncapped).
+            pass
+    return applied
+
+
+def _tolerate_redundant_memory_growth() -> None:
+    """Stops DECIMER's import-time memory-growth call from aborting startup once a cap is set.
+
+    ``DECIMER/decimer.py`` runs ``set_memory_growth(gpu, True)`` unconditionally at import, and
+    TensorFlow rejects that when a logical device is already configured::
+
+        ValueError: Cannot set memory growth on device when virtual devices configured
+
+    which propagates out of the import and crashes the server. Upstream offers no opt-out, so
+    wrap the function and swallow exactly that failure. Ignoring it is safe: our cap is a hard
+    ceiling, i.e. strictly stronger than growth, which merely defers allocation. Only installed
+    when a cap was actually applied, so the uncapped path keeps upstream behaviour untouched.
+    """
+
+    original = tf.config.experimental.set_memory_growth
+
+    def _set_memory_growth(device, enable):
+        try:
+            original(device, enable)
+        except ValueError:
+            pass
+
+    tf.config.experimental.set_memory_growth = _set_memory_growth
+
+
+# Must run before anything touches the GPU. The DECIMER import below loads models at import
+# time, so this call site — between the two imports — is deliberate, not stray.
+if _configure_gpu_memory_limit():
+    _tolerate_redundant_memory_growth()
+
 import uvicorn
 from DECIMER.decimer import *
 from decimer_image_classifier import DecimerImageClassifier

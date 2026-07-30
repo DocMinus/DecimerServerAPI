@@ -114,3 +114,7 @@ Error body format:
 - `DECIMER_IC_THRESHOLD` (float, default `0.3`): classifier decision threshold
 - `DECIMER_IC_TRESHOLD` (legacy alias): compatibility alias for typo in older setups
 - `DECIMER_MAX_ENCODED_IMAGE_BYTES` (int, default `6291456`): max encoded payload size in bytes
+- `DECIMER_GPU_MEMORY_LIMIT_MB` (int, default `4096`): hard TensorFlow VRAM ceiling in MiB, so
+  DECIMER can share a GPU with other model servers. `0` disables the cap. See the "VRAM note"
+  in [FAQ.md](./FAQ.md) — this is a hard limit, and too low a value raises
+  `ResourceExhaustedError` under load.

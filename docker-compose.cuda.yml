@@ -10,6 +10,16 @@ services:
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
       - TF_FORCE_GPU_ALLOW_GROWTH=true
       - TF_CPP_MIN_LOG_LEVEL=2
+      # Hard VRAM ceiling, in MiB. TF_FORCE_GPU_ALLOW_GROWTH above only defers allocation, it
+      # does not bound it — without this cap DECIMER grows to fill the card and starves any
+      # co-resident model server. Set to 0 to disable. See FAQ.md ("VRAM note").
+      # TF grows to fill whatever it is given, so nvidia-smi reports roughly this value plus
+      # ~110 MiB of CUDA context overhead no matter the real demand. Choose it by lowering
+      # until inference fails, not by watching usage. Measured on an 8 GB RTX 2060 (2026-07-30):
+      # 768 MiB was the lowest working value, 512 MiB killed the worker, and 2048 MiB passed
+      # 6 concurrent requests. 3072 leaves 4x headroom over the floor. Override per host with
+      # DECIMER_GPU_MEMORY_LIMIT_MB; 0 disables the cap.
+      - DECIMER_GPU_MEMORY_LIMIT_MB=${DECIMER_GPU_MEMORY_LIMIT_MB:-3072}
     deploy:
       resources:
         reservations:
