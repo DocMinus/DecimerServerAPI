@@ -3,6 +3,7 @@ FROM tensorflow/tensorflow:2.15.0-gpu
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential libgl1-mesa-glx libglib2.0-0 inkscape && \
+    apt-get install -y --only-upgrade ca-certificates && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Set Python 3.10 as default (TensorFlow base already has Python)
@@ -17,9 +18,11 @@ COPY . /app
 
 RUN mkdir -p /home/appuser/.data/DECIMER-V2
 
-# Install uv and dependencies
-RUN pip install --upgrade pip uv
-RUN uv sync --no-dev --no-editable --no-cache
+# uv comes from its official image, pinned by digest, instead of `pip install uv`: pip < 26.2.2
+# and uv < 0.13.4 trust the compromised eMudhra/emSign CA (https://discuss.python.org/t/109576).
+# --locked fails the build instead of re-resolving if uv.lock is stale, so the locked certifi is used.
+COPY --from=ghcr.io/astral-sh/uv:0.13.5@sha256:32a7bb39b496babbd997b0a39a4d66c126bdaf5661b302bf6f06abda8deca6ff /uv /uvx /bin/
+RUN uv sync --locked --no-dev --no-editable --no-cache
 
 WORKDIR /app
 
