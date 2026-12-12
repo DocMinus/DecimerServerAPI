@@ -60,3 +60,5 @@ Icon
 .Spotlight-V100
 .Trashes
 .com.apple.timemachine.donotpresent
+# test suite (needs a running server; not part of the image)
+tests/

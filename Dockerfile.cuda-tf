@@ -16,7 +16,7 @@ ENV UV_PYTHON_PREFERENCE=only-system
 WORKDIR /app
 COPY . /app
 
-RUN mkdir -p /home/appuser/.data/DECIMER-V2
+RUN mkdir -p /home/appuser/.data/DECIMER-V2 /home/appuser/.data/DECIMER-Segmentation_model
 
 # uv comes from its official image, pinned by digest, instead of `pip install uv`: pip < 26.2.2
 # and uv < 0.13.4 trust the compromised eMudhra/emSign CA (https://discuss.python.org/t/109576).

@@ -40,8 +40,8 @@ RUN apt-get update && apt-get install -y\
     apt-get install -y --only-upgrade ca-certificates && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
-# To avoid redownloading the model every time the container is started; needs mounting when running the container
-RUN mkdir -p /home/appuser/.data/DECIMER-V2
+# To avoid redownloading the models (DECIMER, and the segmentation Mask R-CNN) every time the container is started; needs mounting when running the container
+RUN mkdir -p /home/appuser/.data/DECIMER-V2 /home/appuser/.data/DECIMER-Segmentation_model
 
 # Copy the application files from the builder stage
 COPY --from=builder /app /app

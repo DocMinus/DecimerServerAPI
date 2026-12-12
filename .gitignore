@@ -64,3 +64,5 @@ Icon
 .Spotlight-V100
 .Trashes
 .com.apple.timemachine.donotpresent
+# segmentation test fixtures
+!tests/images/*.png
