@@ -29,6 +29,7 @@ services:
               capabilities: [ gpu ]
     volumes:
       - model_files:/home/appuser/.data/DECIMER-V2
+      - segmentation_model_files:/home/appuser/.data/DECIMER-Segmentation_model
     ports:
       - "8099:8099"
     restart: always
@@ -38,6 +39,8 @@ services:
 volumes:
   model_files:
     name: decimerserverapi_model_files
+  segmentation_model_files:
+    name: decimerserverapi_segmentation_model_files
 
 networks:
   decimernetwork:

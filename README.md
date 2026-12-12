@@ -47,7 +47,8 @@ For details and troubleshooting, use the docs linked below.
 - [API Endpoints](./API_ENDPOINTS.md) - Canonical endpoint contract (request/response/error semantics)
 - [API Examples](./example_usage/API_EXAMPLES.md) - Practical request examples (Python and curl)
 - [Example Scripts](./example_usage/README.md) - Which script to use by audience and scenario
-- Latest addition: `decimerapi` now provides both `call_image2smiles(...)` (smiles-only, backwards compatible) and `call_image2smiles_with_meta(...)` (full response JSON with metadata). See [decimerapi README](./packages/decimerapi/README.md)
+- Latest addition (v1.5.0): `POST /segment/` finds every structure on a whole page or scheme image ([DECIMER Segmentation](https://github.com/Kohulan/DECIMER-Image-Segmentation)) and returns one crop per structure, ready for `/image2smiles/`. Its weights (~260 MB) download on first start into a second volume, `decimerserverapi_segmentation_model_files`. Live tests: `uv run --group dev pytest tests/` against a running server (see [tests/test_segment_live.py](./tests/test_segment_live.py))
+- Previous addition: `decimerapi` now provides both `call_image2smiles(...)` (smiles-only, backwards compatible) and `call_image2smiles_with_meta(...)` (full response JSON with metadata). See [decimerapi README](./packages/decimerapi/README.md)
 - [Differences](./DIFFERENCES.md) - Changes from original DECIMER packages
 - [FAQ](./FAQ.md) - Common questions and important caveats
 

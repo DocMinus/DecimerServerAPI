@@ -96,13 +96,47 @@ def _tolerate_redundant_memory_growth() -> None:
 if _configure_gpu_memory_limit():
     _tolerate_redundant_memory_growth()
 
+import logging
+import threading
+from importlib.metadata import version as _package_version
+
+import cv2
+import numpy as np
 import uvicorn
 from DECIMER.decimer import *
 from decimer_image_classifier import DecimerImageClassifier
+from decimer_segmentation import get_model as _load_segmentation_model
+from decimer_segmentation import segment_chemical_structures
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
+logger = logging.getLogger("decimer_server")
+
 decimer_classifier = DecimerImageClassifier()
+
+SEGMENTATION_VERSION: str = _package_version("decimer-segmentation")
+_segmentation_lock = threading.Lock()
+_segmentation_ready = threading.Event()
+
+
+def _preload_segmentation_model() -> None:
+    """Downloads (first start only) and loads the segmentation weights in the background.
+
+    Runs in a daemon thread so the server answers at once; a /segment/ request that arrives
+    first simply waits for the same load inside get_model(). Weights are cached by pystow
+    under ~/.data/DECIMER-Segmentation_model, which the compose files mount as a volume.
+    """
+    try:
+        with _segmentation_lock:
+            _load_segmentation_model()
+        _segmentation_ready.set()
+        logger.info("Segmentation model loaded")
+    except Exception:
+        logger.exception("Segmentation model failed to load; /segment/ will retry on use")
+
+
+threading.Thread(target=_preload_segmentation_model, daemon=True).start()
 
 
 def _get_classifier_threshold() -> float:
@@ -237,7 +271,12 @@ def _build_response(
     }
 
 
-async def _extract_request_params(request: Request):
+async def _read_image_payload(request: Request) -> tuple[dict, bytes]:
+    """Reads the JSON or form payload and decodes its required base64 ``encoded_image``.
+
+    Shared by every endpoint that takes an image; each endpoint parses its own extra fields
+    from the returned payload dict.
+    """
     content_type = request.headers.get("content-type", "")
 
     if "application/json" in content_type.lower():
@@ -301,6 +340,11 @@ async def _extract_request_params(request: Request):
             detail="Field 'encoded_image' decodes to empty content.",
         )
 
+    return payload, decoded_bytes
+
+
+async def _extract_request_params(request: Request):
+    payload, decoded_bytes = await _read_image_payload(request)
     is_hand_drawn = _parse_bool(payload.get("is_hand_drawn"), "is_hand_drawn", False)
     classify_image = _parse_bool(payload.get("classify_image"), "classify_image", True)
 
@@ -319,6 +363,11 @@ async def system_status():
         "status": "ready",
         "accelerator_type": _get_accelerator_type(),
         "tensorflow_version": tf.__version__,
+        # Clients check this to tell a server with POST /segment/ from an older one.
+        "segmentation": True,
+        "segmentation_version": SEGMENTATION_VERSION,
+        # False until the Mask R-CNN weights are loaded (first start downloads ~250 MB).
+        "segmentation_ready": _segmentation_ready.is_set(),
     }
 
 
@@ -412,6 +461,94 @@ async def image_to_smiles(
     finally:
         if os.path.exists(temporaryfile):
             os.remove(temporaryfile)
+
+
+SEGMENT_CROP_MODES = ("box", "mask")
+# Margin, in page pixels, added around each box in "box" mode.
+SEGMENT_BOX_PADDING = 10
+
+
+def _segments_to_response(image, segments, bboxes, crop: str) -> dict:
+    """Encodes segmentation crops as base64 PNGs with page-pixel [x0, y0, x1, y1] boxes.
+
+    crop="box" (default) cuts the bounding box plus a small margin straight from the page.
+    crop="mask" returns the library's own crop, where every pixel outside the predicted mask
+    is painted white. The mask is often a little tight: tested on RDKit depictions it erased
+    the C=O oxygens and a methyl of caffeine and two bonds of indole, so DECIMER then read a
+    different molecule; the padded box read all of them correctly. The mask is still useful
+    on crowded pages, where a box can take in part of a neighbouring structure.
+    """
+
+    height, width = image.shape[:2]
+    pad = SEGMENT_BOX_PADDING
+    results = []
+    for segment, (y0, x0, y1, x1) in zip(segments, bboxes):
+        if crop == "box":
+            segment = image[max(0, y0 - pad) : min(height, y1 + pad), max(0, x0 - pad) : min(width, x1 + pad)]
+        elif segment.ndim == 3 and segment.shape[2] == 4:
+            # Mask crops come back BGRA but fully opaque (masked-out pixels are painted
+            # white); drop the alpha channel for a smaller PNG that every reader handles.
+            segment = cv2.cvtColor(segment, cv2.COLOR_BGRA2BGR)
+        ok, png = cv2.imencode(".png", segment)
+        if not ok:
+            continue
+        results.append(
+            {
+                "image": base64.b64encode(png.tobytes()).decode("ascii"),
+                "bbox": [int(x0), int(y0), int(x1), int(y1)],
+            }
+        )
+    return {
+        "segments": results,
+        "count": len(results),
+        "reason": None if results else "no_structures_found",
+    }
+
+
+def _run_segmentation(decoded_bytes: bytes, expand: bool, crop: str) -> dict:
+    image = cv2.imdecode(np.frombuffer(decoded_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        return {"segments": [], "count": 0, "reason": "decode_failed"}
+
+    try:
+        # Mask R-CNN inference is not documented as thread-safe: one page at a time.
+        with _segmentation_lock:
+            segments, bboxes = segment_chemical_structures(
+                image, expand=expand, return_bboxes=True
+            )
+        _segmentation_ready.set()  # in case the startup preload failed and this load worked
+    except Exception:
+        logger.exception("Segmentation failed")
+        return {"segments": [], "count": 0, "reason": "segmentation_failed"}
+
+    return _segments_to_response(image, segments, bboxes, crop)
+
+
+@app.post("/segment/")
+async def segment(request: Request):
+    """Finds every chemical structure depiction on a page image and returns the crops.
+
+    encoded_image: base64 encoded PNG/JPEG of a whole page or scheme
+    expand: Boolean, grow each mask to the complete structure (default true)
+    crop: "box" (default, padded bounding box from the page) or "mask" (masked-out
+          pixels painted white); see _segments_to_response
+
+    Segments are in reading order (top to bottom, then left to right). Nothing found, or an
+    unreadable image, gives count 0 and a reason instead of an error.
+
+    The work runs in the threadpool, so a slow CPU segmentation does not block ``GET /``
+    health probes or ``/image2smiles/`` meanwhile.
+    """
+
+    payload, decoded_bytes = await _read_image_payload(request)
+    expand = _parse_bool(payload.get("expand"), "expand", True)
+    crop = payload.get("crop") or "box"
+    if crop not in SEGMENT_CROP_MODES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Field 'crop' must be one of: {', '.join(SEGMENT_CROP_MODES)}.",
+        )
+    return await run_in_threadpool(_run_segmentation, decoded_bytes, expand, crop)
 
 
 if __name__ == "__main__":

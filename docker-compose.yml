@@ -7,6 +7,7 @@ services:
       - "8099:8099"
     volumes:
       - model_files:/home/appuser/.data/DECIMER-V2 # this is the path to the DECIMER-V2 data directory
+      - segmentation_model_files:/home/appuser/.data/DECIMER-Segmentation_model # DECIMER Segmentation weights
     restart: always
     networks:
       - decimernetwork
@@ -14,6 +15,8 @@ services:
 volumes:
   model_files:
     name: decimerserverapi_model_files
+  segmentation_model_files:
+    name: decimerserverapi_segmentation_model_files
 
 networks:
   decimernetwork:

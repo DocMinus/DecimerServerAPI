@@ -26,9 +26,18 @@ Check hardware acceleration availability and system information at runtime.
 {
   "status": "ready",
   "accelerator_type": "cuda",
-  "tensorflow_version": "2.15.0"
+  "tensorflow_version": "2.15.0",
+  "segmentation": true,
+  "segmentation_version": "1.6.0",
+  "segmentation_ready": true
 }
 ```
+
+- `segmentation`: present and `true` on servers that have `POST /segment/`; older servers
+  omit it, so clients can check for the endpoint without calling it.
+- `segmentation_version`: installed `decimer-segmentation` version.
+- `segmentation_ready`: `false` until the segmentation weights are loaded. The first start
+  downloads them (~260 MB); a `/segment/` request sent before then waits for the load.
 
 Possible `accelerator_type` values:
 - `cuda`: NVIDIA CUDA GPU (Linux/Windows)
@@ -108,6 +117,57 @@ Error body format:
   "message": "<error detail>"
 }
 ```
+
+## `POST /segment/`
+
+Find every chemical structure depiction on a whole page or scheme image and return one crop
+per structure, using [DECIMER Segmentation](https://github.com/Kohulan/DECIMER-Image-Segmentation)
+(Mask R-CNN). Each crop can then be sent to `/image2smiles/`. Page images only (PNG/JPEG); no PDFs.
+
+### Request
+
+Same content types and `encoded_image` rules (base64, size limit) as `/image2smiles/`.
+
+- `encoded_image` (required, string): base64-encoded page image
+- `expand` (optional, bool-like, default `true`): grow each detected mask to the complete
+  structure, so a crop does not cut a structure in half
+- `crop` (optional, `box` or `mask`, default `box`):
+  - `box`: the bounding box plus a 10 px margin, cut straight from the page
+  - `mask`: the library's crop, with everything outside the predicted mask painted white. The
+    mask can be tight enough to erase atom labels or edge bonds (seen on caffeine and indole),
+    which changes what DECIMER reads, but it keeps out neighbouring structures on crowded pages
+
+### Response `200`
+
+Segments are in reading order: top to bottom, then left to right.
+`bbox` is `[x0, y0, x1, y1]` in page pixels (the detected box, without the margin).
+
+```json
+{
+  "segments": [
+    {"image": "<base64 PNG>", "bbox": [34, 79, 358, 322]},
+    {"image": "<base64 PNG>", "bbox": [444, 116, 767, 285]}
+  ],
+  "count": 2,
+  "reason": null
+}
+```
+
+Nothing found is not an error: `count` is `0` and `reason` says why.
+
+Possible `reason` values when `count` is `0`:
+- `no_structures_found`
+- `decode_failed` (the bytes are not a readable image)
+- `segmentation_failed` (the model raised; see the server log)
+
+### Timing
+
+Measured on synthetic test pages (1–4 structures, up to 1240×1754 px), weights already loaded:
+about 0.2–0.5 s per page on CUDA (RTX 2060 SUPER) and 3–5 s on CPU.
+
+### Validation and error responses
+
+As for `/image2smiles/`; additionally `422` when `crop` is not `box` or `mask`.
 
 ## Environment Variables
 
